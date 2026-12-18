@@ -1,0 +1,34 @@
+name: Build NRO
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descompactar o projeto
+        run: |
+          command -v unzip >/dev/null || (apt-get update && apt-get install -y unzip)
+          rm -rf proj && mkdir proj
+          unzip -q restore_saves.zip -d proj
+          MK=$(find proj -name Makefile -not -path '*/build/*' | head -n1)
+          test -n "$MK" || { echo "Makefile nao encontrado no zip"; exit 1; }
+          echo "PROJ_DIR=$(dirname "$MK")" >> "$GITHUB_ENV"
+
+      - name: Compilar
+        run: |
+          cd "$PROJ_DIR"
+          make
+
+      - name: Preparar artefato
+        run: cp "$PROJ_DIR/restore_saves.nro" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restore_saves
+          path: restore_saves.nro
