@@ -2,6 +2,7 @@ name: Build NRO
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -11,24 +12,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descompactar o projeto
+      # Projeto ja descompactado no branch: o Makefile fica na raiz (ou em uma subpasta)
+      - name: Localizar o projeto
         run: |
-          command -v unzip >/dev/null || (apt-get update && apt-get install -y unzip)
-          rm -rf proj && mkdir proj
-          unzip -q restore_saves.zip -d proj
-          MK=$(find proj -name Makefile -not -path '*/build/*' | head -n1)
-          test -n "$MK" || { echo "Makefile nao encontrado no zip"; exit 1; }
-          echo "PROJ_DIR=$(dirname "$MK")" >> "$GITHUB_ENV"
+          MK=$(find . -maxdepth 3 -name Makefile -not -path '*/build/*' -not -path './.git/*' | head -n1)
+          test -n "$MK" || { echo "Makefile nao encontrado no branch"; exit 1; }
+          PROJ_DIR=$(dirname "$MK")
+          test -d "$PROJ_DIR/source" || { echo "pasta source/ nao encontrada em $PROJ_DIR"; exit 1; }
+          echo "Projeto em: $PROJ_DIR"
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+
+      # Testes de logica em PC (nao bloqueiam o build; se falharem, aparece em amarelo)
+      - name: Testes de logica
+        continue-on-error: true
+        run: |
+          cd "$PROJ_DIR"
+          if command -v gcc >/dev/null && [ -f tests/run_tests.sh ]; then
+            sh tests/run_tests.sh
+          else
+            echo "gcc do host ou testes ausentes: pulando"
+          fi
+
+      # Pesquisa online de nomes de jogos. Se falhar, o app compila sem rede.
+      - name: Pacotes de rede (opcional)
+        continue-on-error: true
+        run: dkp-pacman -Syu --noconfirm switch-curl switch-mbedtls switch-zlib
 
       - name: Compilar
         run: |
           cd "$PROJ_DIR"
           make
 
-      - name: Preparar artefato
-        run: cp "$PROJ_DIR/restore_saves.nro" .
-
       - uses: actions/upload-artifact@v4
         with:
           name: restore_saves
-          path: restore_saves.nro
+          path: ${{ env.PROJ_DIR }}/restore_saves.nro
