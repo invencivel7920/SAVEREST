@@ -42,7 +42,7 @@ Result fsdevCommitDevice(const char* n);
 typedef struct { int x; } PadState;
 enum { HidNpadStyleSet_NpadStandard=1 };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8, HidNpadButton_L=16, HidNpadButton_R=32,
-  HidNpadButton_ZL=64, HidNpadButton_ZR=128, HidNpadButton_Plus=256, HidNpadButton_Minus=512, HidNpadButton_Up=1024, HidNpadButton_Down=2048, HidNpadButton_Left=4096, HidNpadButton_Right=8192 };
+  HidNpadButton_ZL=64, HidNpadButton_ZR=128, HidNpadButton_Plus=256, HidNpadButton_Minus=512, HidNpadButton_Up=1024, HidNpadButton_Down=2048, HidNpadButton_Left=4096, HidNpadButton_Right=8192, HidNpadButton_StickR=16384 };
 void padConfigureInput(int n, int style); void padInitializeDefault(PadState* p); void padUpdate(PadState* p);
 u64 padGetButtons(PadState* p); u64 padGetButtonsDown(PadState* p);
 void* consoleInit(void* p); void consoleUpdate(void* p); void consoleClear(void); void consoleExit(void* p);

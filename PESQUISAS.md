@@ -37,11 +37,11 @@ switch-examples (`fs/save`), hactool (`save.h`/`save.c`) e CardsNX.
   16 B: `xor tweak → AES_dec(data_key) → xor tweak`, e o tweak multiplica por `α`
   (GF(2^128), redução `0x87`). O código (`xts_decrypt_sector`/`xts_mul_alpha`) faz
   exatamente isso.
-- **Metade da chave**: o `bis_key_XX` de 32 bytes é dividido em **data key = primeiros
-  16 B** e **tweak key = últimos 16 B**. Isso é consistente com a fixture (cifrada com
-  `cryptography` XTS e decifrada pelo app, round-trip ok) e com o HacDiskMount
-  ("first 32 chars = crypto/upper, remaining = tweak/lower"). **Ainda não validado com
-  dump real** (limitação conhecida do README).
+- **Metade da chave**: os 64 hex de `bis_key_XX` (32 B) dividem em 32 hex
+  (16 B) para a data/crypto key e 32 hex (16 B) para a tweak key. Isso é
+  consistente com a fixture (cifrada com `cryptography` XTS e decifrada pelo
+  app, round-trip ok) e com o HacDiskMount. **Ainda não validado com dump real**
+  (limitação conhecida do README).
 - O volume decifrado é FAT32 (setor 512, cluster 0x4000 = 1 unidade XTS, alinhado).
   O leitor (`fat_probe`/`fat_iter`/`fat_read_at`) trata nomes longos (LFN), cadeias
   não contíguas e arquivos divididos (`user.bin.00/.01/…`).
@@ -99,7 +99,7 @@ XTS; depois de decriptar, o conteúdo é legível). Estrutura:
 | `load_title_info` | NACP por TitleID; `app_id=TitleID`, `owner_id=NACP`, tamanhos/NACP; falha→não instalado + catálogo. | OK |
 | `apply_catalog` | **corrigido**: instalado mantém NACP; catálogo só preenche não instalados (seed). `app_id` sempre TitleID. | OK (corrigido+testado) |
 | `owner_for`/`fill_attr`/`create_save_try` | `application_id=TitleID`, `owner_id` separado (NAPC→TitleID→0), meta 0x40060/Thumbnail (inclui dispositivo), `available=0x4000`, retry 3 owners. | OK (corrigido+testado) |
-| `delete_save` | `fsDeleteSaveDataFileSystemBySaveDataAttribute(SPACE_USER,&attr)`. Assinatura de memória — compilar em devkitPro pendente. | Verificar assinatura |
+| `delete_save` | `fsDeleteSaveDataFileSystemBySaveDataAttribute(SPACE_USER,&attr)`. Assinatura confirmada na fonte do libnx `nx/source/services/fs.c`: dispatch 28, exige sistema 4.0.0+, struct `FsSaveDataAttribute` embutido. | OK (fonte); runtime em console real |
 | `restore_one` | abre/cria, monta, "idêntico"→pula, "pular"→pula, undo antes de sobrescrever, copia, verifica tamanhos, commit, desmonta. Sem double-close (fsdev fecha no falha/unmount). | OK |
 | `make_undo` | copia o save montado (só o título atual) para `undo/<tid>/<dir>_<hora>/`. | OK |
 | `tree_stats`/`copy_tree`/`tree_contains`/`files_equal`/`dir_nonempty` | cópia verifica-tamanho/profunda; "idêntico" byte a byte; buffers globais não aninhados. | OK |
@@ -112,10 +112,54 @@ XTS; depois de decriptar, o conteúdo é legível). Estrutura:
 
 1. **Ordem das metades da chave** (data/tweak) — consistente com fixture+cryptography+HacDiskMount; validar com `user.bin` real.
 2. **Offsets do cabeçalho/comportamento do console** no dump real (README já adverte).
-3. **`fsDeleteSaveDataFileSystemBySaveDataAttribute`** — assinatura de memória; compilar com devkitPro.
+3. **`fsDeleteSaveDataFileSystemBySaveDataAttribute`** — assinatura confirmada em
+   libnx `nx/source/services/fs.c` (dispatch 28, `[4.0.0+]`, struct embutido).
+   Restam: criação de save de dispositivo em console real e `owner_id` de jogos
+   em que difere do TitleID.
 4. **Criação de save de dispositivo** em console real (nx.js só cria de perfil).
 5. **Interior DISF** (remap/duplex/journal/IVFC) não é implementado — usar hactool no PC ou validar com amostra.
 6. **`owner_id` de catálogo vs NACP** — resolvido (instalado usa NACP), mas jogos onde owner≠TitleID precisam de teste real.
+
+---
+
+## 7. Pesquisas adicionadas em 2026-12-20
+
+### 7.1 NLib API v2.0.0
+- Documentação da API (`api.nlib.cc/nx/`): `GET /nx/:tid?fields=name` (ou
+  `name,description,...`), `lang` opcional, `id` sempre incluído, 200/404/500.
+  A chamada do app (`/nx/<tid>?fields=name`, 50 ms entre consultas, cache de 7 dias
+  para "não encontrado", abort após 3 erros) bate com o contrato publicado.
+- A API foi reescrita em v2.0.0 (out/2025) e é de terceiros; pode mudar/cair.
+  Por isso o app mantém `titledb.json` local e `names.conf` para outra instância.
+
+### 7.2 `fsDeleteSaveDataFileSystemBySaveDataAttribute`
+- Fonte `nx/source/services/fs.c`:
+  ```c
+  Result fsDeleteSaveDataFileSystemBySaveDataAttribute(FsSaveDataSpaceId save_data_space_id, const FsSaveDataAttribute* attr) {
+      if (hosversionBefore(4,0,0)) return MAKERESULT(Module_Libnx, LibnxError_IncompatSysVer);
+      const struct { u8 save_data_space_id; FsSaveDataAttribute attr; } in = { (u8)save_data_space_id, *attr };
+      return _fsObjectDispatchIn(&g_fsSrv, 28, in);
+  }
+  ```
+- Confirma: dispatch 28, `SPACE_USER` = 1, exige system >= 4.0.0, e o app já
+  monta `FsSaveDataAttribute` com `application_id = TitleID` e `uid` separado.
+
+### 7.3 Interior DISF (para trabalho futuro, não implementado)
+- Artigo "Extracting Switch Saves from an emuMMC Image..." (2026-09-16) descreve a
+  cadeia: RMAP primário → duplex A/B (bitmap escolhe a cópia viva) → RMAP de
+  metadados → journal (WAL) → SAVE FS (FAT/diretório/tabela de arquivos).
+- O IVFC é uma árvore de hashes de integridade; na leitura pode ser pulado
+  (não altera o dado), o que simplifica o unpack.
+- O app para no container bruto de propósito. Implementar o interior exige validar
+  com um container real e o hactool; sem isso, o risco de gerar arquivos errados
+  sem avisar é alto. Rota recomendada: extrair com o app, unpackar no PC com
+  hactool, e só então considerar implementar no app.
+
+### 7.4 XTS / FAT32
+- O mesmo artigo confirma unidade de 0x4000, índice big-endian e cluster = unidade
+  (32 setores de 512), o que valida o `xts_decrypt_sector`/`fat_read_at` do app.
+  Ainda falta validar com um `user.bin` real (ordem das metades da chave BIS e
+  offsets de cabeçalho).
 
 ## Fontes
 - Switchbrew: Flash Filesystem (partições/USER/BIS key 3/XTS 0x4000/tweak big-endian), Savegames (DISF/Extra data/CMAC), Filesystem services.
@@ -123,4 +167,8 @@ XTS; depois de decriptar, o conteúdo é legível). Estrutura:
 - switch-examples: `fs/save/source/main.c` (POSIX em `save:/` após `fsdevMountSaveData`).
 - hactool: `save.h`/`save.c` (mágicas DISF/DPFS/JNGL/SAVE/RMAP/IVFC, interior).
 - CardsNX: `ensureSaveData` (application_id=titleId, owner_id separado, meta 0x40060/Thumbnail).
+- NLib API v2.0.0 (`api.nlib.cc/nx/`, docs e ghost-land/Nlib-API): `/nx/:tid?fields=...`.
+- libnx `nx/source/services/fs.c` (`fsDeleteSaveDataFileSystemBySaveDataAttribute`, dispatch 28).
+- Time Friend, "Extracting Switch Saves from an emuMMC Image..." (2026-09-16): XTS 0x4000/big-endian,
+  FAT32 cluster=0x4000, cadeia RMAP/duplex/journal/SAVE FS e IVFC só verificação.
 - GBATEXT/NxNandManager: bis_key layout (crypto upper / tweak lower), partições XTS.

@@ -4,6 +4,7 @@
 #include "../source/main.c"
 #undef main
 #include <assert.h>
+#include <time.h>
 
 static u64 last_create_id = 0, last_open_id = 0, last_create_owner = 0, first_create_owner = 0;
 static s64 last_create_size = 0, last_create_journal = 0;
@@ -320,6 +321,123 @@ int main(void) {
     assert(last_create_owner == 0x0100000000020000ULL);      // owner (NACP == tid para Smash no stub)
     assert(last_meta_size == 0x40060 && last_meta_type == 1); // meta tambem para dispositivo
     assert(last_create_size == 0x400000 && last_create_journal == 0x80000);
+
+    // 14) selecao de saves: informar o estado de cada backup e restaurar so o escolhido
+    {
+        static Backup bks[4];
+        static Title tt;
+        memset(bks, 0, sizeof bks);
+        memset(&tt, 0, sizeof tt);
+        tt.tid = 0x0100000000010000ULL;
+        snprintf(tt.tidhex, sizeof tt.tidhex, "%016" PRIx64, tt.tid);
+        tt.installed = true;
+        tt.user_size = 0x100000;
+        tt.dev_size = 0x200000;
+        tt.nbk = 4;
+        tt.bk = bks;
+        strcpy(bks[0].dir, "Undertale_user_1a2b3c4d"); strcpy(bks[0].suffix, "1a2b3c4d");
+        strcpy(bks[1].dir, "Nao_existente_user_99999999"); strcpy(bks[1].suffix, "99999999");
+        strcpy(bks[2].dir, "Undertale_user_1a2b3c4d"); strcpy(bks[2].suffix, "1a2b3c4d");
+        strcpy(bks[3].dir, "Smash_user_00000000"); bks[3].device = true; strcpy(bks[3].suffix, "00000000");
+
+        BackupInfo bi;
+        backup_info(&tt, 0, &bi);
+        assert(bi.profile_ok && !bi.ambiguous && bi.size_ok && bi.size == 0x100000 && strcmp(bi.who, "Joao") == 0);
+        backup_info(&tt, 1, &bi);
+        assert(!bi.profile_ok && bi.size_ok && strcmp(bi.who, "sem perfil no console") == 0);
+        backup_info(&tt, 3, &bi);
+        assert(bi.device && bi.profile_ok && bi.size == 0x200000 && strcmp(bi.who, "dispositivo") == 0);
+
+        int nprof_old = g_nprof;
+        g_prof[1] = g_prof[0];       // mesmo UID -> ambiguo
+        g_nprof = 2;
+        backup_info(&tt, 2, &bi);
+        assert(bi.ambiguous && !bi.profile_ok && strcmp(bi.who, "casa com 2+ perfis") == 0);
+        g_nprof = nprof_old;
+
+        assert(backup_restorable(&tt, 0) && !backup_restorable(&tt, 1) && backup_restorable(&tt, 3));
+
+        g_overwrite = false;
+        exists = 0;
+        int one[1] = {0};
+        Summary s14 = {0};
+        g_prog_n = 1;
+        restore_indices(&tt, one, 1, MODE_REAL, &s14);
+        assert(s14.created == 1 && s14.restored == 1 && s14.skipped == 0 && s14.errors == 0);
+        assert(s14.bytes > 0);
+
+        int bad[1] = {1};
+        Summary s15 = {0};
+        restore_indices(&tt, bad, 1, MODE_REAL, &s15);
+        assert(s15.skipped == 1 && s15.created == 0 && s15.errors == 0 && s15.bytes == 0);
+    }
+
+    // 15) missing conta por save (nao por titulo) quando nao instalavel
+    {
+        static Backup bks2[2];
+        static Title tt2;
+        memset(bks2, 0, sizeof bks2); memset(&tt2, 0, sizeof tt2);
+        tt2.tid = 0x01000000AAAA0000ULL; snprintf(tt2.tidhex, sizeof tt2.tidhex, "%016" PRIx64, tt2.tid);
+        tt2.installed = false; tt2.from_catalog = false; tt2.user_size = 0;
+        tt2.nbk = 2; tt2.bk = bks2;
+        strcpy(bks2[0].dir, "A_user_1a2b3c4d"); strcpy(bks2[0].suffix, "1a2b3c4d");
+        strcpy(bks2[1].dir, "B_user_1a2b3c4d"); strcpy(bks2[1].suffix, "1a2b3c4d");
+        Summary sm = {0};
+        restore_title(&tt2, MODE_SIM, &sm);
+        assert(sm.missing == 2 && sm.created == 0 && sm.restored == 0 && sm.errors == 0);
+    }
+
+    // 16) undo: nao colide quando chamado no mesmo segundo (sufixo _2, _3...)
+    {
+        mkdirs(WORK_DIR "/undo/0100000000010000");
+        char p1[512], p2[512];
+        // monta um save minimo em SAVE_ROOT
+        mkdirs(SAVE_ROOT);
+        assert(sh("rm -rf '%s'/* && echo hi > '%s/x.txt'", SAVE_ROOT, SAVE_ROOT) == 0);
+        bool ok1 = make_undo(&g_titles[0], tb(&g_titles[0]), p1, sizeof p1);
+        bool ok2 = make_undo(&g_titles[0], tb(&g_titles[0]), p2, sizeof p2);
+        assert(ok1 && ok2);
+        assert(strcmp(p1, p2) != 0);
+        assert(sh("test -f '%s/x.txt'%s", p1, "") == 0);
+        assert(sh("test -f '%s/x.txt'%s", p2, "") == 0);
+        // restaura conteudo de SAVE_ROOT esperado pelos testes anteriores
+        sh("rm -rf '%s'/*", SAVE_ROOT, "");
+    }
+
+    // 17) desempenho/escala (PC): copia e comparacao de arvore com muitos arquivos
+    {
+        char srcd[512], dstd[512];
+        snprintf(srcd, sizeof srcd, "%s/perf_src", FIXTURE);
+        snprintf(dstd, sizeof dstd, "%s/perf_dst", FIXTURE);
+        mkdirs(srcd);
+        sh("rm -rf '%s' '%s'", srcd, dstd);
+        mkdirs(srcd);
+        mkdirs(dstd);
+        for (int i = 0; i < 120; i++) {
+            char fp[700]; snprintf(fp, sizeof fp, "%s/f_%03d.bin", srcd, i);
+            FILE* f = fopen(fp, "wb"); assert(f);
+            unsigned char buf[4096]; memset(buf, (unsigned char)i, sizeof buf);
+            fwrite(buf, 1, sizeof buf, f); fclose(f);
+        }
+        // adiciona um arquivo maior (~2MB) para exercitar o loop de copia
+        char big[700]; snprintf(big, sizeof big, "%s/big.bin", srcd);
+        { FILE* f=fopen(big,"wb"); assert(f); unsigned char b[4096]; memset(b,7,sizeof b); for(int k=0;k<512;k++) fwrite(b,1,sizeof b,f); fclose(f); }
+
+        clock_t t0 = clock();
+        bool okc = copy_tree(srcd, dstd, 0);
+        if (!okc) { printf("perf copy fail: %s\n", g_fail); }
+        assert(okc);
+        clock_t t1 = clock();
+        assert(tree_contains(srcd, dstd, true, 0));
+        clock_t t2 = clock();
+        // copia deve ser identica
+        assert(tree_contains(srcd, dstd, false, 0));
+        double copy_ms = (double)(t1 - t0) * 1000.0 / CLOCKS_PER_SEC;
+        double cmp_ms = (double)(t2 - t1) * 1000.0 / CLOCKS_PER_SEC;
+        printf("perf: copy=%0.1fms deep-compare=%0.1fms (121 arquivos, ~2.5MB)\n", copy_ms, cmp_ms);
+        assert(copy_ms < 5000.0 && cmp_ms < 5000.0); // limite folgado (PC lento/CI)
+        sh("rm -rf '%s' '%s'", srcd, dstd);
+    }
 
     // 3 erros seguidos interrompem; sem suporte a rede so vale o arquivo local
     u64 bad[] = {0x0100000000E00001ULL, 0x0100000000E00002ULL, 0x0100000000E00003ULL, 0x0100000000E00004ULL, 0x0100000000E00005ULL};

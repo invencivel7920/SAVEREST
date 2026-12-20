@@ -91,7 +91,7 @@ typedef struct { char dir[160]; char full[33]; } ManEntry;
 
 typedef enum { MODE_SIM = 0, MODE_REAL = 1 } RunMode;
 
-typedef struct { int created, restored, same, skipped, missing, errors, preseed; } Summary;
+typedef struct { int created, restored, same, skipped, missing, errors, preseed; u64 bytes; } Summary;
 
 // ---------------------------------------------------------------- estado global
 static PadState g_pad;
@@ -226,10 +226,12 @@ static bool copy_file(const char* src, const char* dst)
             ok = false;
             break;
         }
+        if (g_quit) { snprintf(g_fail, sizeof g_fail, "interrompido"); ok = false; break; }
     }
     if (ok && ferror(in)) { snprintf(g_fail, sizeof g_fail, "ler %s (errno %d)", src, errno); ok = false; }
     if (fclose(out) != 0 && ok) { snprintf(g_fail, sizeof g_fail, "fechar %s (errno %d)", dst, errno); ok = false; }
     fclose(in);
+    if (!ok) remove(dst);
     return ok;
 }
 
@@ -242,6 +244,7 @@ static bool copy_tree(const char* src, const char* dst, int depth)
     struct dirent* e;
     char s[512], t[512];
     while (ok && (e = readdir(d)) != NULL) {
+        if (g_quit) { ok = false; break; }
         if (is_dot(e->d_name)) continue;
         struct stat st;
         if (!join(s, sizeof s, src, e->d_name) || !join(t, sizeof t, dst, e->d_name)) {
@@ -285,7 +288,7 @@ static bool mkdirs(const char* path)
     for (char* p = tmp + 1; *p; p++) {
         if (*p == '/' && p[-1] != ':' && p[-1] != '/') {
             *p = 0;
-            mkdir(tmp, 0777);
+            if (mkdir(tmp, 0777) != 0 && errno != EEXIST) return false;
             *p = '/';
         }
     }
@@ -300,6 +303,7 @@ static bool files_equal(const char* a, const char* b)
     FILE* fb = fopen(b, "rb");
     bool eq = fa && fb;
     while (eq) {
+        if (g_quit) { eq = false; break; }
         size_t na = fread(g_iobuf, 1, IOBUF_SIZE, fa);
         size_t nb = fread(g_iobuf2, 1, IOBUF_SIZE, fb);
         if (na != nb || memcmp(g_iobuf, g_iobuf2, na) != 0) eq = false;
@@ -321,6 +325,7 @@ static bool tree_contains(const char* src, const char* dst, bool deep, int depth
     struct dirent* e;
     char s[512], t[512];
     while (ok && (e = readdir(d)) != NULL) {
+        if (g_quit) { ok = false; break; }
         if (is_dot(e->d_name)) continue;
         struct stat ss, st;
         if (!join(s, sizeof s, src, e->d_name) || !join(t, sizeof t, dst, e->d_name) ||
@@ -808,9 +813,17 @@ static int pending_status(const PendRec* r, const Title* t, char* msg, size_t n)
 // Copia de seguranca do save atual antes de sobrescrever: sdmc:/switch/restore_saves/undo/...
 static bool make_undo(const Title* t, const Backup* b, char* out, size_t n)
 {
-    char path[512];
-    int r = snprintf(path, sizeof path, WORK_DIR "/undo/%s/%s_%lld", t->tidhex, b->dir, (long long)time(NULL));
-    if (r < 0 || (size_t)r >= sizeof path || !mkdirs(path)) return false;
+    char base[512], path[512];
+    int r = snprintf(base, sizeof base, WORK_DIR "/undo/%s/%s_%lld", t->tidhex, b->dir, (long long)time(NULL));
+    if (r < 0 || (size_t)r >= sizeof base) return false;
+    snprintf(path, sizeof path, "%s", base);
+    for (int k = 2; k < 1000; k++) {
+        struct stat st;
+        if (stat(path, &st) != 0) break;
+        r = snprintf(path, sizeof path, "%s_%d", base, k);
+        if (r < 0 || (size_t)r >= sizeof path) return false;
+    }
+    if (!mkdirs(path)) return false;
     if (!copy_tree(SAVE_ROOT, path, 0)) return false;
     snprintf(out, n, "%s", path);
     return true;
@@ -855,6 +868,7 @@ static void restore_one(const Title* t, const Backup* b, RunMode mode, Summary* 
     }
     if (files == 0) { say("  [pula ] %s: backup vazio\n", b->dir); sm->skipped++; return; }
 
+    sm->bytes += bytes;
     say("  [%d/%d] %s -> %s (%" PRIu64 " arq, %" PRIu64 " KiB)\n", g_prog_i, g_prog_n, b->dir, who, files, bytes / 1024);
     if ((s64)bytes > size)
         say("    AVISO: backup maior que o save da NACP (%" PRId64 " KiB)\n", size / 1024);
@@ -959,21 +973,33 @@ static void restore_one(const Title* t, const Backup* b, RunMode mode, Summary* 
     sm->restored++;
 }
 
+static void restore_indices(const Title* t, const int* idx, int n, RunMode mode, Summary* sm)
+{
+    if (t->nbk == 0 || n <= 0) return;
+    char dn[NAME_LEN];
+    title_display_name(t, dn, sizeof dn);
+    say("== %s %s%s (%d save(s))\n", t->tidhex, dn,
+        t->installed ? "" : (t->from_catalog ? " (nao instalado; usando catalogo)" : " (nao instalado)"), n);
+    if (!t->installed && !t->from_catalog) {
+        say("  [pula ] jogo nao instalado: %d save(s) ignorado(s)\n", n);
+        sm->missing += n;
+        g_prog_i += n;
+        return;
+    }
+    for (int k = 0; k < n; k++) {
+        restore_one(t, &t->bk[idx[k]], mode, sm);
+        if (g_quit) return;
+    }
+}
+
 static void restore_title(const Title* t, RunMode mode, Summary* sm)
 {
     if (t->nbk == 0) return;
-    char dn[NAME_LEN];
-    title_display_name(t, dn, sizeof dn);
-    say("== %s %s%s\n", t->tidhex, dn, t->installed ? "" : (t->from_catalog ? " (nao instalado; usando catalogo)" : " (nao instalado)"));
-    if (!t->installed && !t->from_catalog) {
-        say("  [pula ] jogo nao instalado: %d backup(s) ignorado(s)\n", t->nbk);
-        sm->missing++;
-        return;
-    }
-    for (int i = 0; i < t->nbk; i++) {
-        restore_one(t, &t->bk[i], mode, sm);
-        if (g_quit) return;
-    }
+    int* idx = malloc((size_t)t->nbk * sizeof *idx);
+    if (!idx) { say("  [erro ] sem memoria para a lista de saves\n"); sm->errors++; return; }
+    for (int i = 0; i < t->nbk; i++) idx[i] = i;
+    restore_indices(t, idx, t->nbk, mode, sm);
+    free(idx);
 }
 
 static void print_summary(const Summary* s, RunMode mode)
@@ -982,7 +1008,8 @@ static void print_summary(const Summary* s, RunMode mode)
     say("%s: %d | restaurados: %d | ja identicos: %d\n", mode == MODE_SIM ? "criariam" : "criados", s->created, s->restored, s->same);
     say("pulados: %d\n", s->skipped);
     if (s->preseed) say("pre-criados para jogos nao instalados: %d (veja \"-\" no menu)\n", s->preseed);
-    say("jogos nao instalados: %d | erros: %d\n", s->missing, s->errors);
+    say("saves de jogo nao instalado/sem catalogo: %d | erros: %d\n", s->missing, s->errors);
+    say("backups processados: %" PRIu64 " KiB\n", s->bytes / 1024);
     say("log: %s\n", LOG_PATH);
 }
 
@@ -1107,6 +1134,130 @@ static void screen_delete(const Title* t)
     wait_buttons(HidNpadButton_A | HidNpadButton_B);
 }
 
+typedef struct {
+    int  idx;
+    bool device;
+    bool profile_ok;    // casa com exatamente um perfil (dispositivo vale para todos)
+    bool ambiguous;     // casa com 2+ perfis
+    char who[0x40];
+    s64  size;
+    bool size_ok;
+} BackupInfo;
+
+static void backup_info(const Title* t, int i, BackupInfo* o)
+{
+    const Backup* b = &t->bk[i];
+    memset(o, 0, sizeof *o);
+    o->idx = i;
+    o->device = b->device;
+    o->size = b->device ? t->dev_size : t->user_size;
+    o->size_ok = o->size > 0;
+    if (b->device) {
+        o->profile_ok = true;
+        snprintf(o->who, sizeof o->who, "dispositivo");
+        return;
+    }
+    int how = 0;
+    int p = match_profile(b, &how);
+    if (p >= 0) {
+        o->profile_ok = true;
+        snprintf(o->who, sizeof o->who, "%s", g_prof[p].nick);
+    } else if (p == -2) {
+        o->ambiguous = true;
+        snprintf(o->who, sizeof o->who, "casa com 2+ perfis");
+    } else {
+        snprintf(o->who, sizeof o->who, "sem perfil no console");
+    }
+}
+
+static bool backup_restorable(const Title* t, int i)
+{
+    BackupInfo o;
+    backup_info(t, i, &o);
+    return o.profile_ok && o.size_ok;
+}
+
+static bool confirm_restore(const char* what)
+{
+    char msg[600];
+    if (g_overwrite)
+        snprintf(msg, sizeof msg,
+            "Restaurar %s de verdade?\n"
+            "Vai SOBRESCREVER saves que ja tem dados.\n"
+            "Copia de seguranca e feita antes; se ela falhar, nada muda.", what);
+    else
+        snprintf(msg, sizeof msg,
+            "Restaurar %s de verdade?\n"
+            "Saves sem dados serao criados; saves com dados serao pulados (modo pular).", what);
+    return confirm(msg);
+}
+
+static void run_indices(const Title* t, const int* idx, int n, RunMode mode)
+{
+    consoleClear(); g_lines = 0; g_paging = false;
+    log_header(mode == MODE_SIM ? "simulacao" : "restauracao");
+    Summary sm = {0};
+    g_prog_i = 0; g_prog_n = n;
+    time_t t0 = time(NULL);
+    restore_indices(t, idx, n, mode, &sm);
+    print_summary(&sm, mode);
+    say("tempo: %lld s\n", (long long)(time(NULL) - t0));
+    say("A: voltar\n");
+    wait_buttons(HidNpadButton_A | HidNpadButton_B);
+}
+
+static void screen_pick_backup(const Title* t)
+{
+    if (t->nbk == 0) return;
+    BackupInfo* inf = calloc((size_t)t->nbk, sizeof *inf);
+    if (!inf) { say("sem memoria para a lista de saves\n"); wait_buttons(HidNpadButton_A | HidNpadButton_B); return; }
+    for (int i = 0; i < t->nbk; i++) backup_info(t, i, &inf[i]);
+
+    int cur = 0, top = 0;
+    const int rows = 28;
+    while (appletMainLoop() && !g_quit) {
+        consoleClear(); g_lines = 0;
+        char dn[NAME_LEN];
+        title_display_name(t, dn, sizeof dn);
+        printf("== %s %s%s | %d save(s)\n\n", t->tidhex, dn, t->installed ? "" : " (nao instalado)", t->nbk);
+        if (cur < top) top = cur;
+        if (cur >= top + rows) top = cur - rows + 1;
+        for (int i = top; i < t->nbk && i < top + rows; i++) {
+            const BackupInfo* o = &inf[i];
+            char sz[24];
+            if (o->size_ok) snprintf(sz, sizeof sz, "%" PRId64 "K", (int64_t)(o->size / 1024));
+            else snprintf(sz, sizeof sz, "sem tamanho");
+            printf("%c%2d %-24.24s %10s  %s%s\n", i == cur ? '>' : ' ', i + 1, o->who, sz,
+                   o->device ? "disp" : (o->profile_ok ? "conta" : "invalido"),
+                   o->ambiguous ? " [ambiguo]" : "");
+        }
+        printf("\n<>: escolher  A: simular este  Y: restaurar este  B: voltar\n");
+        consoleUpdate(NULL);
+        u64 d = wait_buttons(HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_L | HidNpadButton_R |
+                             HidNpadButton_A | HidNpadButton_Y | HidNpadButton_B);
+        if (d & HidNpadButton_B) break;
+        if (d & HidNpadButton_Up)   cur = (cur + t->nbk - 1) % t->nbk;
+        if (d & HidNpadButton_Down) cur = (cur + 1) % t->nbk;
+        if (d & HidNpadButton_L)    cur = cur >= 10 ? cur - 10 : 0;
+        if (d & HidNpadButton_R)    cur = cur + 10 < t->nbk ? cur + 10 : t->nbk - 1;
+        if (d & HidNpadButton_A)    run_indices(t, &cur, 1, MODE_SIM);
+        else if (d & HidNpadButton_Y) {
+            const BackupInfo* o = &inf[cur];
+            if (!o->profile_ok || !o->size_ok) {
+                say("Este save nao pode ser restaurado: %s\n",
+                    o->size_ok ? o->who : "sem tamanho declarado");
+                say("A: continuar\n");
+                wait_buttons(HidNpadButton_A | HidNpadButton_B);
+                continue;
+            }
+            char what[300];
+            snprintf(what, sizeof what, "este save (%s) de %s", o->who, o->device ? "dispositivo" : "perfil");
+            if (confirm_restore(what)) run_indices(t, &cur, 1, MODE_REAL);
+        }
+    }
+    free(inf);
+}
+
 static void screen_title_menu(int idx)
 {
     const Title* t = &g_titles[idx];
@@ -1114,18 +1265,23 @@ static void screen_title_menu(int idx)
         consoleClear(); g_lines = 0;
         char dn[NAME_LEN];
         title_display_name(t, dn, sizeof dn);
-        printf("%s\n%s%s | %d backup(s)\n\n", t->tidhex, dn, t->installed ? "" : " (nao instalado)", t->nbk);
+        int ok = 0;
+        for (int i = 0; i < t->nbk; i++) if (backup_restorable(t, i)) ok++;
+        printf("%s\n%s%s | %d backup(s) | %d restoravel(is)\n\n",
+               t->tidhex, dn, t->installed ? "" : " (nao instalado)", t->nbk, ok);
         printf("A: simular este titulo\n");
         printf("Y: RESTAURAR este titulo\n");
+        printf("L: escolher um save para restaurar\n");
         printf("-: apagar saves deste titulo\n");
         printf("B: voltar\n");
         consoleUpdate(NULL);
-        u64 d = wait_buttons(HidNpadButton_A | HidNpadButton_Y | HidNpadButton_Minus | HidNpadButton_B);
+        u64 d = wait_buttons(HidNpadButton_A | HidNpadButton_Y | HidNpadButton_L | HidNpadButton_Minus | HidNpadButton_B);
         if (d & HidNpadButton_B) return;
-        if (d & HidNpadButton_A) run_title_list(MODE_SIM, idx);
+        if (d & HidNpadButton_L) screen_pick_backup(t);
+        else if (d & HidNpadButton_A) run_title_list(MODE_SIM, idx);
         else if (d & HidNpadButton_Y) {
             consoleClear(); g_lines = 0; g_paging = false;
-            if (confirm("Restaurar este titulo de verdade?")) run_title_list(MODE_REAL, idx);
+            if (confirm_restore("este titulo")) run_title_list(MODE_REAL, idx);
         } else if (d & HidNpadButton_Minus) screen_delete(t);
     }
 }
@@ -1573,10 +1729,20 @@ static int pick_path(char cand[8][300], int n)
 
 static void extract_all(Vol* v, const CatEntry* es, int ne)
 {
+    int todo = 0;
+    u64 bytes = 0;
+    for (int i = 0; i < ne; i++) if ((es[i].type == 1 || es[i].type == 3) && es[i].tid) { todo++; bytes += es[i].file_size; }
+    if (todo == 0) { say("Nada para extrair.\n\nA: voltar\n"); wait_buttons(HidNpadButton_A | HidNpadButton_B); return; }
+
     consoleClear(); g_lines = 0; g_paging = false;
     log_header("extrair containers brutos");
-    int todo = 0, ok = 0, bad = 0;
-    for (int i = 0; i < ne; i++) if ((es[i].type == 1 || es[i].type == 3) && es[i].tid) todo++;
+    say("=== EXTRACAO DE CONTAINERS BRUTOS ===\n");
+    say("Vai copiar %d container(s), %" PRIu64 " KiB, para %s\n", todo, bytes / 1024, USERBIN_DIR);
+    say("Isso escreve no SD. Sao containers brutos (DISF), sem abrir o interior.\n");
+    if (!confirm("Continuar a extracao?")) { say("cancelado\n"); wait_buttons(HidNpadButton_A | HidNpadButton_B); return; }
+
+    int ok = 0, bad = 0;
+    u64 copied = 0;
     int k = 0;
     for (int i = 0; i < ne && !g_quit; i++) {
         const CatEntry* e = &es[i];
@@ -1593,10 +1759,12 @@ static void extract_all(Vol* v, const CatEntry* es, int ne)
         }
         unsigned crc = 0;
         say("[%d/%d] %s (%" PRIu64 " KiB)\n", k, todo, name, e->file_size / 1024);
-        if (ub_extract(v, e, path, &crc, err, sizeof err) == 0) { say("    [ok   ] crc32 %08x\n", crc); ok++; }
-        else { say("    [erro ] %s\n", err); bad++; }
+        if (ub_extract(v, e, path, &crc, err, sizeof err) == 0) {
+            say("    [ok   ] crc32 %08x\n", crc); ok++; copied += e->file_size;
+        } else { say("    [erro ] %s\n", err); bad++; }
     }
     say("\n---- RESUMO ----\nextraidos e verificados: %d | erros: %d\n", ok, bad);
+    say("bytes copiados: %" PRIu64 " KiB\n", copied / 1024);
     say("pasta: %s\n", USERBIN_DIR);
     say("Sao os containers brutos (DISF). Para abrir os arquivos de dentro deles\nuse o hactool no PC; este app ainda nao le o interior do container.\n");
     say("A: voltar\n");
@@ -1653,10 +1821,11 @@ static void screen_userbin(void)
     say("estrutura interna reconhecida: %d de %d\n", n_lay, ne);
     if (ne > 0 && n_lay == 0) say("AVISO: nenhum cabecalho bateu com o layout documentado.\n");
 
+    int old_cat = g_ncat;
     if (cat_save(CATALOG_PATH, es, ne) == 0) {
         catalog_reload();
         for (int i = 0; i < g_ntitles; i++) apply_catalog(&g_titles[i]);
-        say("catalogo salvo: %s\n", CATALOG_PATH);
+        say("catalogo salvo: %s (%d saves; antes %d)\n", CATALOG_PATH, g_ncat, old_cat);
     } else {
         say("ERRO ao salvar o catalogo\n");
     }
@@ -1675,6 +1844,14 @@ static void screen_userbin(void)
     ub_close(v);
 }
 
+static void fmt_when(long long when, char* out, size_t n)
+{
+    time_t t = (time_t)when;
+    struct tm* tmv = localtime(&t);
+    if (!tmv) { snprintf(out, n, "(data invalida)"); return; }
+    strftime(out, n, "%Y-%m-%d %H:%M:%S", tmv);
+}
+
 static void screen_pending(void)
 {
     consoleClear(); g_lines = 0; g_paging = true;
@@ -1684,20 +1861,50 @@ static void screen_pending(void)
     int n = pending_load(&r);
     if (n == 0) say("Nenhum.\n");
     int ok = 0, wait = 0, warn = 0;
+    u64 total = 0;
     for (int i = 0; i < n; i++) {
         const Title* t = title_find(r[i].tid);
-        char msg[300];
+        char msg[300], when[32];
         int st = pending_status(&r[i], t, msg, sizeof msg);
         if (st == 0) ok++; else if (st == 1) wait++; else warn++;
+        if (r[i].size > 0) total += (u64)r[i].size;
         char dn[NAME_LEN] = "";
         if (t) title_display_name(t, dn, sizeof dn);
-        say("[%s] %016" PRIx64 " %s %s\n    %s\n", st == 0 ? "ok   " : (st == 1 ? "aguar" : "ATENC"), r[i].tid,
-            r[i].type == 3 ? "disp " : "conta", dn, msg);
+        fmt_when(r[i].when, when, sizeof when);
+        say("[%s] %016" PRIx64 " %s %s\n    %s\n    criado em %s\n", st == 0 ? "ok   " : (st == 1 ? "aguar" : "ATENC"), r[i].tid,
+            r[i].type == 3 ? "disp " : "conta", dn, msg, when);
     }
     if (n) say("\nconferem: %d | aguardando instalacao: %d | atencao: %d\n", ok, wait, warn);
+    if (n) say("total declarado: %" PRIu64 " KiB\n", total / 1024);
     say("\nB: voltar\n");
     g_paging = false;
     free(r);
+    wait_buttons(HidNpadButton_B | HidNpadButton_A);
+}
+
+static void screen_help(void)
+{
+    consoleClear(); g_lines = 0; g_paging = true;
+    log_header("ajuda");
+    say("=== AJUDA ===\n\n");
+    say("O app restaura backups de JKSV_PRONTO nos saves do Switch.\n");
+    say("Padrao: nao escreve. A = diagnostico, X = simular, Y = restaurar.\n\n");
+    say("Seguranca:\n");
+    say("- Sobrescrever exige confirmacao ZL+ZR+A.\n");
+    say("- Antes de sobrescrever, o save atual vai para undo/<TitleID>/....\n");
+    say("- Depois de copiar, confere arquivos/tamanho; so commita se estiver ok.\n");
+    say("- Se o save ja e identico, nada e escrito.\n");
+    say("- 'pular' (padrao) nao toca em saves com arquivos.\n\n");
+    say("Caminhos:\n");
+    say("- backups: sdmc:/JKSV_PRONTO/<TitleID>/<pasta>\n");
+    say("- trabalho: sdmc:/switch/restore_saves/ (catalogo, pending, log, undo)\n");
+    say("- user.bin: sdmc:/user.bin (ou .00/.01...) e chaves em switch/prod.keys\n\n");
+    say("Limites conhecidos:\n");
+    say("- nao abre o interior DISF dos containers; use hactool no PC.\n");
+    say("- user.bin testado com imagens sinteticas; console real pendente.\n");
+    say("- pesquisa online envia apenas TitleID; pode falhar ou mudar.\n\n");
+    say("B: voltar\n");
+    g_paging = false;
     wait_buttons(HidNpadButton_B | HidNpadButton_A);
 }
 
@@ -1705,8 +1912,14 @@ static void screen_main(void)
 {
     while (appletMainLoop() && !g_quit) {
         consoleClear(); g_lines = 0;
+        int tbk = 0, trok = 0;
+        for (int i = 0; i < g_ntitles; i++) {
+            tbk += g_titles[i].nbk;
+            for (int j = 0; j < g_titles[i].nbk; j++) if (backup_restorable(&g_titles[i], j)) trok++;
+        }
         printf("=== Restore Saves ===\n");
-        printf("perfis: %d | titulos com backup: %d\n\n", g_nprof, g_ntitles);
+        printf("perfis: %d | titulos com backup: %d | backups: %d (restoraveis: %d)\n\n",
+               g_nprof, g_ntitles, tbk, trok);
         printf("A: diagnostico (so le)\n");
         printf("X: simular TUDO (nao escreve)\n");
         printf("Y: RESTAURAR TUDO\n");
@@ -1714,7 +1927,9 @@ static void screen_main(void)
         printf("ZL: user.bin (catalogo / extracao)\n");
         printf("B: saves por perfil (do catalogo)\n");
         printf("-: saves criados antes da instalacao\n");
-        printf("catalogo do user.bin: %d saves\n\n", g_ncat);
+        printf("Stick R: ajuda\n");
+        if (g_ncat) printf("catalogo do user.bin: %d saves\n\n", g_ncat);
+        else printf("catalogo do user.bin: vazio (ZL para ler user.bin)\n\n");
         printf("R : save com dados: %s\n", g_overwrite ? "SOBRESCREVER" : "pular");
         printf("ZR: owner_id ao criar: %s\n\n", OWNER_NAMES[g_owner_mode]);
         printf("+: sair\n");
@@ -1722,15 +1937,23 @@ static void screen_main(void)
 
         u64 d = wait_buttons(HidNpadButton_A | HidNpadButton_X | HidNpadButton_Y | HidNpadButton_L |
                              HidNpadButton_R | HidNpadButton_ZR | HidNpadButton_ZL | HidNpadButton_Minus |
-                             HidNpadButton_B | HidNpadButton_Plus);
+                             HidNpadButton_B | HidNpadButton_Plus | HidNpadButton_StickR);
         if (g_quit) return;
         if (d & HidNpadButton_Plus) return;
         if (d & HidNpadButton_A) screen_diagnostic();
         else if (d & HidNpadButton_X) run_title_list(MODE_SIM, -1);
+        else if (d & HidNpadButton_StickR) screen_help();
         else if (d & HidNpadButton_Y) {
             consoleClear(); g_lines = 0; g_paging = false;
             say("Antes: faca backup dos saves atuais com o Checkpoint.\n");
-            if (confirm("Restaurar TODOS os titulos de verdade?")) run_title_list(MODE_REAL, -1);
+            char msg[600];
+            snprintf(msg, sizeof msg,
+                "Restaurar TODOS os titulos de verdade?\n"
+                "%d titulo(s), %d backup(s), %d restoravel(is).\n%s",
+                g_ntitles, tbk, trok,
+                g_overwrite ? "Modo SOBRESCREVER: saves com dados serao sobrescritos (com copia de seguranca)."
+                            : "Modo pular: saves com dados nao serao alterados.");
+            if (confirm(msg)) run_title_list(MODE_REAL, -1);
         }
         else if (d & HidNpadButton_L) screen_pick_title();
         else if (d & HidNpadButton_ZL) screen_userbin();

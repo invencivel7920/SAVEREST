@@ -10,13 +10,16 @@ direto nos saves do Switch: acha o perfil pelo UID, cria o save que falta
   partir da documentação do Switchbrew: FAT32 com nomes longos e cadeias não contíguas, AES-XTS
   conferido contra a implementação do Python, partes divididas, extração byte a byte. Nunca
   rodou com um dump real: offsets do cabeçalho e comportamento do console precisam do teste real.
-- **Pesquisa online:** o formato da resposta vem da documentação da NLib. Aqui não há acesso à
-  rede, então foi testada só com respostas simuladas (200, 404, erro, abortar após 3 falhas,
-  cache); o caminho com libcurl só teve a sintaxe verificada. Não foi chamada de verdade.
+- **Pesquisa online:** o formato da resposta vem da documentação da NLib API v2.0.0
+  (`GET /nx/:tid?fields=name`, opcional `lang`, 404 para não encontrado). Foi testada
+  só com respostas simuladas (200, 404, erro, abortar após 3 falhas, cache); o caminho
+  com libcurl só teve a sintaxe verificada. Não foi chamada de verdade. O serviço é de
+  terceiros e pode mudar ou cair; `names.conf` permite outra instância.
 - **Testado só em PC**, com a API do Switch simulada (`sh tests/run_tests.sh`):
   manifest, varredura, casamento por UID, retry de `owner_id`, criação e cópia
   (inclusive arquivo de 2,4 MB), "já idêntico", cópia de segurança, verificação e
-  os modos simulação/pular/sobrescrever.
+  os modos simulação/pular/sobrescrever. Inclui seleção de um save específico e
+  a listagem de estado de cada backup (perfil, ambiguidade, tamanho).
 - **Não foi compilado com o devkitPro nem rodado num Switch.**
 - **Conferido contra documentação e exemplos reais de libnx/CardsNX** (não só nx.js):
   `accountListAllUsers`, `accountProfileGet`, `nsGetApplicationControlData` (fonte `Storage`),
@@ -33,10 +36,11 @@ direto nos saves do Switch: acha o perfil pelo UID, cria o save que falta
   **dispositivo** (antes só para conta; CardsNX aplica a todos exceto bcat), e removido
   `fsFsClose` após `fsdevMountDevice` falhar (o fsdev já fecha o FsFileSystem nesse caso;
   era double-close).
-- **Ainda sem confirmação em console:** `fsDeleteSaveDataFileSystemBySaveDataAttribute`
-  (existe desde libnx 4.0.0; assinatura de memória), a criação de saves de **dispositivo**
-  nunca testada num console real (o nx.js só cria de perfil), e o `owner_id` para jogos
-  específicos em que difere do TitleID.
+- **Ainda sem confirmação em console:** a criação de saves de **dispositivo**
+  nunca testada num console real (o nx.js só cria de perfil), e o `owner_id` para
+  jogos específicos em que difere do TitleID. A assinatura de
+  `fsDeleteSaveDataFileSystemBySaveDataAttribute` foi confirmada na fonte do libnx
+  (`fs.c`: dispatch 28, exige sistema 4.0.0+, `FsSaveDataAttribute` embutido).
 
 ## Compilar
 
@@ -62,11 +66,20 @@ completo: abra o hbmenu segurando **R** em um jogo).
 | ZL | user.bin: ler dump, gerar catálogo, extrair containers |
 | B | **Saves por perfil** (a partir do catálogo) |
 | - | Saves criados antes da instalação do jogo |
+| Stick R | Ajuda (controles, segurança e limites) |
 | + | Sair |
+| L (dentro de um título) | Escolher **um save específico** para simular/restaurar |
 
 Padrões: **pular** saves com dados, `owner_id` = NACP. Nada é apagado, a não ser
 pelo comando `-` na tela de um título (com confirmação). "Sobrescrever" só troca
 arquivos de mesmo nome; não remove os que já existiam.
+
+A tela de um título mostra quantos backups são restauráveis. **L** abre a lista
+deles com perfil, ambiguidade e tamanho; **A** simula e **Y** restaura só aquele
+(save, com confirmação). O menu principal mostra o total de backups e quantos são
+restoráveis. Os resumos de simulação/restauração incluem KiB processados e tempo;
+a tela de pendentes mostra a data de criação. A extração de containers brutos
+pede confirmação antes de escrever no SD.
 
 ## user.bin: catálogo, extração e saves antes da instalação (v1.2)
 
@@ -85,11 +98,14 @@ Depois de abrir, ele lista `/save`, lê o **cabeçalho de cada save** e grava
 `sdmc:/switch/restore_saves/userbin_saves/` e confere cada um (CRC32 relido + magic DISF).
 
 **O que NÃO faz:** abrir os arquivos que estão *dentro* do container (DISF). A
-documentação lista os campos das camadas internas (remap, duplex, journal, IVFC), mas não
-diz como encadeá-las; sem uma amostra real para validar, uma implementação às cegas
-poderia gerar arquivos errados sem avisar. Para isso use o hactool no PC sobre os `.bin`
-extraídos, ou envie uma amostra (um save pequeno + a saída do hactool) para implementar e
-testar até bater byte a byte.
+documentação lista os campos das camadas internas (remap, duplex, journal, IVFC),
+mas não diz como encadeá-las; sem uma amostra real para validar, uma implementação
+às cegas poderia gerar arquivos errados sem avisar. A cadeia documentada é
+RMAP primário → duplex A/B → RMAP de metadados → journal → SAVE FS; o IVFC é
+só verificação de integridade (pode ser pulado na leitura). A rota canônica é
+`hactool -t save -k prod.keys <container> --outdir out` no PC sobre os `.bin`
+extraídos, ou envie uma amostra (um save pequeno + a saída do hactool) para
+implementar e testar até bater byte a byte.
 
 ### Saves por perfil
 
@@ -195,7 +211,8 @@ nenhum casar, os UIDs não são os originais: não restaure.
 ## Testes
 
 `sh tests/run_tests.sh` compila a lógica com `gcc` do PC e roda os cenários (os do user.bin
-precisam de `python3` com o módulo `cryptography`; sem ele são pulados). O workflow
+precisam de `python3` com o módulo `cryptography`; sem ele são pulados). Inclui a
+seleção de um save específico e a listagem de estado de cada backup. O workflow
 executa isso antes do `make` (sem bloquear o build).
 
 ## Log

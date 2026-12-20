@@ -16,7 +16,7 @@ está correto.
 | 5 | `tree_contains` comparação de tipo | Suspeita de confusão dir/arquivo. Re-leitura: o ramo `else if (S_ISDIR(st.st_mode) || tamanhos diferentes)` só é atingido quando a origem **não** é diretório, e aí destino-dir é rejeitado — correto. | **Falso alarme** |
 | 6 | Caminho "abrir save recém-criado" falha | Retorna erro sem fsFsClose/unmount. Reavaliação: se o `fsOpen_SaveData` de reabertura FALHA, o `FsFileSystem` não é válido (não fechar é correto); se abre, segue para o mount. Sem vazamento de fs válido. | **Falso alarme** (OK) |
 | 7 | `apply_catalog` | Sobrescreviam `owner_id`/tamanhos de título **instalado** com os do catálogo (save antigo/pre-update). Instalado deve usar a NACP; catálogo só para não instalados (seed). | **Correção** → instalado mantém NACP; catálogo só em não instalados. Testado. |
-| 8 | `fsDeleteSaveDataFileSystemBySaveDataAttribute(SPACE_USER, &attr)` | Assinatura vinda de memória (README já advertia). Existe desde libnx 4.0.0. | **Verificar** compilar em devkitPro |
+| 8 | `fsDeleteSaveDataFileSystemBySaveDataAttribute(SPACE_USER, &attr)` | Assinatura confirmada na fonte do libnx `fs.c` (dispatch 28, >= 4.0.0, struct embutido). | OK (fonte); runtime em console real |
 
 ## userbin.c (leitor user.bin)
 
@@ -55,6 +55,10 @@ está correto.
 - Instalado com entrada no catálogo mantém `owner_id`/tamanhos da NACP (antes sobrescrevia).
 - Criação de save de **dispositivo**: `application_id = TitleID` e `meta 0x40060/Thumbnail`.
 - Renomeio `PendRec.save_id → app_id` (a coluna 4 do `pending.csv` é o application_id/TitleID).
+- Seleção de saves: `backup_info` (perfil conhecido, sem perfil, ambiguidade por UID duplicado,
+  dispositivo, tamanho) e `restore_indices` restaurando só o backup escolhido (contando `bytes`).
+- Pesquisas: NLib API v2.0 (`/nx/:tid?fields=name`), fonte do libnx para o delete e cadeia
+  interior DISF (RMAP → duplex → RMAP meta → journal → SAVE FS; IVFC só verificação).
 
 ## Fontes das pesquisas
 - libnx `nx/source/services/fs.c`, `nx/include/switch/services/fs.h` (`fsOpen_SaveData`,
