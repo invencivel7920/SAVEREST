@@ -22,6 +22,11 @@ int main(void) {
     fold("\xc3\x86sir Stra\xc3\x9f" "e", "AEsir Strasse");
     fold("Mario\xe2\x80\x99s \xe2\x80\x9c" "Big\xe2\x80\x9d Day \xe2\x80\x93 Deluxe", "Mario's \"Big\" Day - Deluxe");
     fold("  muitos   espacos \t aqui \n ", "muitos espacos aqui");
+    fold("A\xc3\x98" "a\xc3\x99" "n\xc3\x98@\xc3\x99@", "AOaUnO@U@");
+    fold("\xc3\x9e", "TH");
+    fold("\xc3\xbe", "TH");
+    fold("a\xc3\x97" "b", "axb");
+    fold("a\xc3\xb7" "b", "a/b");
     fold("\xe3\x83\x89\xe3\x83\xa9\xe3\x82\xb4\xe3\x83\xb3", "(outro alfabeto)");
     fold("Final Fantasy VII \xe6\x9c\x80\xe9\xab\x98", "Final Fantasy VII ?");
     fold("quebrado \xc3", "quebrado ?");

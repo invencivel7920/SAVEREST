@@ -652,7 +652,9 @@ static u64 owner_for(const Title* t, int mode)
 static void fill_attr(FsSaveDataAttribute* a, const Title* t, bool device, AccountUid uid)
 {
     memset(a, 0, sizeof *a);
-    a->application_id = t->save_id;   // o nx.js (libnx real) usa save_data_owner_id aqui
+    // application_id: usa save_id (owner_id quando instalado, senao o TitleID).
+    // Nao confirmado em console se o libnx aceita TitleID aqui (ver README).
+    a->application_id = t->save_id;
     if (!device) a->uid = uid;
     a->save_data_type = device ? SAVE_TYPE_DEVICE : SAVE_TYPE_ACCOUNT;
     a->save_data_index = 0;

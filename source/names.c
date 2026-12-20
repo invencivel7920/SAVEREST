@@ -11,7 +11,7 @@
 
 // ---------------------------------------------------------------- UTF-8 -> ASCII
 //                              C0..FF (64): letras base sem acento; Ae/ae/ss tratados a parte
-static const char LATIN1_FOLD[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+static const char LATIN1_FOLD[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyTy";
 
 static unsigned utf8_next(const unsigned char* s, size_t n, size_t* i)
 {
@@ -41,6 +41,7 @@ void names_fold(const char* in, char* out, size_t n)
         else if (cp < 0x7F) tmp[0] = (char)cp;
         else if (cp >= 0xC0 && cp <= 0xFF) {
             if (cp == 0xC6) rep = "AE"; else if (cp == 0xE6) rep = "ae"; else if (cp == 0xDF) rep = "ss";
+            else if (cp == 0xDE || cp == 0xFE) rep = "TH";
             else tmp[0] = LATIN1_FOLD[cp - 0xC0];
         } else switch (cp) {
             case 0xA9: case 0xAE: case 0x2122: rep = ""; break;

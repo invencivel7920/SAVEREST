@@ -31,7 +31,7 @@ void http_exit(void)
     g_ready = false;
 }
 
-typedef struct { char* b; size_t cap, len; } Buf;
+typedef struct { char* b; size_t cap, len; bool truncated; } Buf;
 
 static size_t on_data(char* p, size_t sz, size_t n, void* ud)
 {
@@ -39,17 +39,18 @@ static size_t on_data(char* p, size_t sz, size_t n, void* ud)
     size_t k = sz * n;
     size_t room = b->cap > b->len + 1 ? b->cap - b->len - 1 : 0;
     size_t c = k < room ? k : room;
+    if (c < k) b->truncated = true;
     memcpy(b->b + b->len, p, c);
     b->len += c;
     b->b[b->len] = 0;
-    return k;   // resposta maior que o buffer e truncada em silencio
+    return k;
 }
 
 int http_get(const char* url, char* body, size_t cap, long* status, char* err, size_t nerr)
 {
     CURL* c = curl_easy_init();
     if (!c) { snprintf(err, nerr, "curl_easy_init falhou"); return -1; }
-    Buf b = { body, cap, 0 };
+    Buf b = { body, cap, 0, false };
     if (cap) body[0] = 0;
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
@@ -72,6 +73,7 @@ int http_get(const char* url, char* body, size_t cap, long* status, char* err, s
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
     curl_easy_cleanup(c);
     if (rc != CURLE_OK) { snprintf(err, nerr, "%s", curl_easy_strerror(rc)); return -1; }
+    if (b.truncated) { snprintf(err, nerr, "resposta maior que o buffer (%u bytes)", (unsigned)cap); return -1; }
     *status = code;
     return 0;
 }

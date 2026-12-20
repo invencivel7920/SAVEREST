@@ -11,7 +11,7 @@ TARGET     := restore_saves
 BUILD      := build
 SOURCES    := source
 DATA       :=
-INCLUDES   := include
+INCLUDES   :=
 
 APP_TITLE   := Restore Saves
 APP_AUTHOR  := restore_saves
@@ -19,7 +19,7 @@ APP_VERSION := 1.4.0
 
 ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
-CFLAGS   := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
+CFLAGS   := -g -Wall -Wextra -O2 -ffunction-sections $(ARCH) $(DEFINES)
 CFLAGS   += $(INCLUDE) -D__SWITCH__
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS  := -g $(ARCH)
