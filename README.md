@@ -18,16 +18,25 @@ direto nos saves do Switch: acha o perfil pelo UID, cria o save que falta
   (inclusive arquivo de 2,4 MB), "já idêntico", cópia de segurança, verificação e
   os modos simulação/pular/sobrescrever.
 - **Não foi compilado com o devkitPro nem rodado num Switch.**
-- **Conferido contra código real que usa libnx** (nx.js): `accountListAllUsers`,
-  `accountProfileGet`, `nsGetApplicationControlData` (fonte `Storage`), campos da NACP,
-  `FsSaveDataType_Account`, `FsSaveDataSpaceId_User`, meta `0x40060`/`Thumbnail`,
-  `available_size = 0x4000`, `flags = 0`, `fsdevCommitDevice`/`fsdevUnmountDevice`.
-- **Ajustado a partir dessa conferência:** os atributos do save usam o
-  `save_data_owner_id` da NACP (e não o TitleID) como id do jogo; os dois são iguais
-  na maioria dos títulos, mas não em todos.
-- **Ainda sem confirmação:** `fsDeleteSaveDataFileSystemBySaveDataAttribute` (a função
-  existe desde o libnx 4.0.0; a assinatura veio de memória), a criação de saves de
-  **dispositivo** (o nx.js só cria de perfil) e o `owner_id` para jogos específicos.
+- **Conferido contra documentação e exemplos reais de libnx/CardsNX** (não só nx.js):
+  `accountListAllUsers`, `accountProfileGet`, `nsGetApplicationControlData` (fonte `Storage`),
+  campos da NACP, `FsSaveDataType_Account/Device`, `FsSaveDataSpaceId_User`,
+  meta `0x40060`/`Thumbnail`, `available_size = 0x4000`, `flags = 0`,
+  `fsdevCommitDevice`/`fsdevUnmountDevice`, e o uso de POSIX em `save:/` após
+  `fsdevMountDevice` (ver `switch-examples/fs/save`).
+- **Correção de aplicação de ID:** `application_id` do `FsSaveDataAttribute` é sempre o
+  **TitleID** (`t->app_id`), e o `save_data_owner_id` da NACP vai separado em
+  `FsSaveDataCreationInfo.owner_id`. A versão anterior usava o owner_id como application_id
+  (erro nos títulos em que os dois diferem). Confirmado em libnx (`fsOpen_SaveData`,
+  `fsCreateSaveDataFileSystem`), switchbrew e CardsNX (`ensureSaveData(titleId, owner_id, ...)`).
+- **Correções adicionais:** meta `0x40060`/`Thumbnail` agora também para saves de
+  **dispositivo** (antes só para conta; CardsNX aplica a todos exceto bcat), e removido
+  `fsFsClose` após `fsdevMountDevice` falhar (o fsdev já fecha o FsFileSystem nesse caso;
+  era double-close).
+- **Ainda sem confirmação em console:** `fsDeleteSaveDataFileSystemBySaveDataAttribute`
+  (existe desde libnx 4.0.0; assinatura de memória), a criação de saves de **dispositivo**
+  nunca testada num console real (o nx.js só cria de perfil), e o `owner_id` para jogos
+  específicos em que difere do TitleID.
 
 ## Compilar
 

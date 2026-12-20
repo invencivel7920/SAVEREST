@@ -5,7 +5,7 @@
 #undef main
 #include <assert.h>
 
-static u64 last_create_id = 0, last_open_id = 0, last_create_owner = 0;
+static u64 last_create_id = 0, last_open_id = 0, last_create_owner = 0, first_create_owner = 0;
 static s64 last_create_size = 0, last_create_journal = 0;
 static int create_calls = 0, fail_first_owner = 0, exists = 0, committed = 0;
 
@@ -38,6 +38,7 @@ Result nsGetApplicationControlData(NsApplicationControlSource s, u64 id, NsAppli
 Result fsCreateSaveDataFileSystem(const FsSaveDataAttribute* a, const FsSaveDataCreationInfo* c, const FsSaveDataMetaInfo* m) {
     (void)m; create_calls++; last_create_id = a->application_id;
     last_create_owner = c->owner_id; last_create_size = c->save_data_size; last_create_journal = c->journal_size;
+    if (create_calls == 1) first_create_owner = c->owner_id;
     if (fail_first_owner && create_calls == 1) return 0x2002;
     assert(c->available_size == 0x4000);
     exists = 1; return 0;
@@ -102,7 +103,7 @@ int main(void) {
     load_title_info();
     Title* ut = &g_titles[0];
     assert(ut->tid == 0x0100000000010000ULL && ut->nbk == 2 && ut->installed);
-    assert(ut->save_id == 0x0100000000019000ULL);
+    assert(ut->app_id == 0x0100000000010000ULL && ut->owner_id == 0x0100000000019000ULL);
 
     // casamento
     int how = -1, m;
@@ -123,7 +124,12 @@ int main(void) {
     fail_first_owner = 1;
     Summary s1 = {0}; g_prog_n = 9;
     restore_one(ut, tb(ut), MODE_REAL, &s1);
-    assert(last_create_id == 0x0100000000019000ULL && last_open_id == 0x0100000000019000ULL);
+    // application_id = TitleID; owner_id (NACP) vai em CreationInfo.owner_id separado.
+    // application_id = TitleID nos dois; owner_id (NACP) e tentado primeiro (modo 0),
+    // e o retry usa TitleID como owner (modo 1). first_create_owner = NACP.
+    assert(last_create_id == 0x0100000000010000ULL && last_open_id == 0x0100000000010000ULL);
+    assert(first_create_owner == 0x0100000000019000ULL);
+    assert(last_create_owner == 0x0100000000010000ULL);   // retry com owner=TitleID
     assert(s1.created == 1 && s1.restored == 1 && s1.errors == 0 && create_calls == 2 && committed == 1);
     assert(sh("cmp '%s/bk/0100000000010000/Undertale_user_1a2b3c4d/sub/big.bin' '%s/save/sub/big.bin'", FIXTURE, FIXTURE) == 0);
     assert(sh("cmp '%s/bk/0100000000010000/Undertale_user_1a2b3c4d/file0.dat' '%s/save/file0.dat'", FIXTURE, FIXTURE) == 0);
@@ -175,8 +181,8 @@ int main(void) {
     for (int i = 0; i < g_ntitles; i++) apply_catalog(&g_titles[i]);
     Title* mt = &g_titles[3];
     assert(!mt->installed && mt->from_catalog && mt->user_size == 0x800000 && mt->owner_id == 0x0100000000040001ULL);
-    assert(mt->save_id == 0x0100000000040000ULL);
-    assert(!g_titles[0].from_catalog && g_titles[0].save_id == 0x0100000000019000ULL);   // instalado sem catalogo: NACP
+    assert(mt->app_id == 0x0100000000040000ULL);
+    assert(!g_titles[0].from_catalog && g_titles[0].app_id == 0x0100000000010000ULL);   // instalado sem catalogo: application_id = TitleID
 
     Title nocat = *mt; nocat.from_catalog = false;                          // sem catalogo continua pulando
     Summary s8 = {0}; restore_title(&nocat, MODE_SIM, &s8); assert(s8.missing == 1);

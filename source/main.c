@@ -81,8 +81,8 @@ typedef struct {
     bool installed;
     char name[64];
     s64  user_size, user_journal, dev_size, dev_journal;
-    u64  owner_id;      // save_data_owner_id da NACP
-    u64  save_id;       // application_id usado nos atributos do save
+    u64  app_id;       // application_id (TitleID) usado em fsOpen/fsCreate/fsDelete
+    u64  owner_id;    // save_data_owner_id da NACP (vai em FsSaveDataCreationInfo.owner_id)
     u64  nacp_owner;    // save_data_owner_id da NACP (0 se nao instalado)
     bool from_catalog;  // tamanhos/ids vindos do catalogo do user.bin (jogo nao instalado)
 } Title;
@@ -607,7 +607,7 @@ static void apply_catalog(Title* t)
         if (cd) { t->dev_size = cd->data_size; t->dev_journal = cd->journal_size; }
         t->from_catalog = true;
     }
-    t->save_id = c->tid;
+    t->app_id = c->tid;
     t->owner_id = c->owner_id;
 }
 
@@ -628,7 +628,9 @@ static void load_title_info(void)
         t->dev_journal  = buf->nacp.device_save_data_journal_size;
         t->owner_id     = buf->nacp.save_data_owner_id;
         t->nacp_owner   = t->owner_id;
-        t->save_id      = t->owner_id ? t->owner_id : t->tid;
+        // application_id e sempre o TitleID; o owner_id vai separado em CreationInfo.
+        // (libnx fsOpen_SaveData/fsCreateSaveDataFileSystem usam application_id = TitleID.)
+        t->app_id      = t->tid;
         snprintf(t->name, sizeof t->name, "?");
         for (int l = 0; l < 16; l++) {
             if (buf->nacp.lang[l].name[0]) {
@@ -644,7 +646,7 @@ static void load_title_info(void)
 // ---------------------------------------------------------------- criacao / exclusao de saves
 static u64 owner_for(const Title* t, int mode)
 {
-    if (mode == 0) return t->owner_id ? t->owner_id : t->save_id;
+    if (mode == 0) return t->owner_id ? t->owner_id : t->app_id;
     if (mode == 1) return t->tid;
     return 0;
 }
@@ -652,9 +654,9 @@ static u64 owner_for(const Title* t, int mode)
 static void fill_attr(FsSaveDataAttribute* a, const Title* t, bool device, AccountUid uid)
 {
     memset(a, 0, sizeof *a);
-    // application_id: usa save_id (owner_id quando instalado, senao o TitleID).
-    // Nao confirmado em console se o libnx aceita TitleID aqui (ver README).
-    a->application_id = t->save_id;
+    // application_id = TitleID (t->app_id). owner_id e separado (CreationInfo.owner_id).
+    // libnx/fs_open_save_data e a referencia CardsNX usam o TitleID aqui, nao o owner_id.
+    a->application_id = t->app_id;
     if (!device) a->uid = uid;
     a->save_data_type = device ? SAVE_TYPE_DEVICE : SAVE_TYPE_ACCOUNT;
     a->save_data_index = 0;
@@ -681,7 +683,8 @@ static Result create_save_try(const Title* t, bool device, AccountUid uid, s64 s
 
         FsSaveDataMetaInfo meta;
         memset(&meta, 0, sizeof meta);
-        if (!device) { meta.size = 0x40060; meta.type = 1; }   // valores do Switchbrew para criacao oficial
+        meta.size = 0x40060;
+        meta.type = 1;   // Thumbnail; referencia CardsNX (aplica a todos exceto bcat; nao criamos bcat)
 
         rc = fsCreateSaveDataFileSystem(&attr, &ci, &meta);
         if (R_SUCCEEDED(rc)) { *used_mode = mode; return 0; }
@@ -745,7 +748,7 @@ static void pending_add(const Title* t, bool device, const AccountUid* uid, u64 
     const u8* ub = (const u8*)uid;
     for (int k = 0; k < 16; k++) snprintf(u + k * 2, 3, "%02x", device ? 0 : ub[k]);
     fprintf(f, "%016" PRIx64 ",%s,%d,%016" PRIx64 ",%016" PRIx64 ",%" PRId64 ",%" PRId64 ",%lld\n",
-            t->tid, u, device ? 3 : 1, t->save_id, owner_used, (int64_t)size, (int64_t)journal, (long long)time(NULL));
+            t->tid, u, device ? 3 : 1, t->app_id, owner_used, (int64_t)size, (int64_t)journal, (long long)time(NULL));
     fclose(f);
 }
 
@@ -853,7 +856,7 @@ static void restore_one(const Title* t, const Backup* b, RunMode mode, Summary* 
         say("    AVISO: backup maior que o save da NACP (%" PRId64 " KiB)\n", size / 1024);
 
     FsFileSystem fs;
-    Result rc = b->device ? fsOpen_DeviceSaveData(&fs, t->save_id) : fsOpen_SaveData(&fs, t->save_id, uid);
+    Result rc = b->device ? fsOpen_DeviceSaveData(&fs, t->app_id) : fsOpen_SaveData(&fs, t->app_id, uid);
     bool created = false;
 
     if (R_FAILED(rc)) {
@@ -875,7 +878,7 @@ static void restore_one(const Title* t, const Backup* b, RunMode mode, Summary* 
         created = true;
         say("    save criado (owner=%s)\n", OWNER_NAMES[used]);
         if (!t->installed) pending_add(t, b->device, &uid, owner_for(t, used), size, journal);
-        rc = b->device ? fsOpen_DeviceSaveData(&fs, t->save_id) : fsOpen_SaveData(&fs, t->save_id, uid);
+        rc = b->device ? fsOpen_DeviceSaveData(&fs, t->app_id) : fsOpen_SaveData(&fs, t->app_id, uid);
         if (R_FAILED(rc)) {
             char rt[64]; rc_text(rc, rt, sizeof rt);
             say("    [erro ] abrir save recem criado: %s\n", rt);
@@ -885,7 +888,7 @@ static void restore_one(const Title* t, const Backup* b, RunMode mode, Summary* 
     }
 
     if (fsdevMountDevice("save", fs) < 0) {
-        fsFsClose(&fs);
+        // fsdev ja fecha o FsFileSystem quando o mount falha; nao fechar de novo (double close).
         say("    [erro ] montar o save\n");
         sm->errors++;
         return;
