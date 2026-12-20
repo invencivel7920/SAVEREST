@@ -14,8 +14,8 @@ está correto.
 | 3 | `restore_one` mount error | `fsFsClose(&fs)` após `fsdevMountDevice` falhar = double-close: o fsdev já fecha o FsFileSystem no `_fsdevMountDevice` de falha (fonte libnx `fs_dev.c`). | **Correção** → removido `fsFsClose` nesse caminho |
 | 4 | Acesso POSIX a `save:/` (`copy_tree`, `tree_contains`, `files_equal`, `make_undo`) | Suspeita de que `save:/` não é acessível via POSIX. **Falso alarme**: após `fsdevMountDevice`, o devoptab de "save" permite stdio (`opendir`/`fopen`/`stat`), como no exemplo `switch-examples/fs/save`. Além disso, um save é montado por vez, então `make_undo` copia só o save do título (não todos). | **Falso alarme** |
 | 5 | `tree_contains` comparação de tipo | Suspeita de confusão dir/arquivo. Re-leitura: o ramo `else if (S_ISDIR(st.st_mode) || tamanhos diferentes)` só é atingido quando a origem **não** é diretório, e aí destino-dir é rejeitado — correto. | **Falso alarme** |
-| 6 | Caminho "abrir save recém-criado" falha | Retorna erro sem `fsFsClose`/unmount. `fsOpen_SaveData` falhou, então o FsFileSystem não é válido; fechá-lo seria arriscado. Vazamento só nesse caminho raro (create ok, reopen falha). | **Verificar** (baixo impacto, pré-existente) |
-| 7 | `apply_catalog` | Para título instalado com entrada no catálogo, sobrescreve `owner_id` com o do catálogo (em vez da NACP). `app_id` continua igual (TitleID). Comportamento pré-existente/ambíguo: owner_id do catálogo é o do save original. | **Verificar** (não alterado) |
+| 6 | Caminho "abrir save recém-criado" falha | Retorna erro sem fsFsClose/unmount. Reavaliação: se o `fsOpen_SaveData` de reabertura FALHA, o `FsFileSystem` não é válido (não fechar é correto); se abre, segue para o mount. Sem vazamento de fs válido. | **Falso alarme** (OK) |
+| 7 | `apply_catalog` | Sobrescreviam `owner_id`/tamanhos de título **instalado** com os do catálogo (save antigo/pre-update). Instalado deve usar a NACP; catálogo só para não instalados (seed). | **Correção** → instalado mantém NACP; catálogo só em não instalados. Testado. |
 | 8 | `fsDeleteSaveDataFileSystemBySaveDataAttribute(SPACE_USER, &attr)` | Assinatura vinda de memória (README já advertia). Existe desde libnx 4.0.0. | **Verificar** compilar em devkitPro |
 
 ## userbin.c (leitor user.bin)
@@ -50,6 +50,11 @@ está correto.
 |---|-------|-------|--------|
 | 20 | `INCLUDES := include` | Apontava para pasta inexistente. | **Correção** → vazio |
 | 21 | Flags | Só `-Wall`; adicionado `-Wextra` (sem `-Werror` para não quebrar build do console). | **Correção** |
+
+## Testes adicionados nesta rodada
+- Instalado com entrada no catálogo mantém `owner_id`/tamanhos da NACP (antes sobrescrevia).
+- Criação de save de **dispositivo**: `application_id = TitleID` e `meta 0x40060/Thumbnail`.
+- Renomeio `PendRec.save_id → app_id` (a coluna 4 do `pending.csv` é o application_id/TitleID).
 
 ## Fontes das pesquisas
 - libnx `nx/source/services/fs.c`, `nx/include/switch/services/fs.h` (`fsOpen_SaveData`,

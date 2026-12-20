@@ -596,19 +596,22 @@ static const CatEntry* catalog_find(u64 tid, bool device, const AccountUid* uid)
 }
 
 // Ids vem do save original (verdade); tamanhos vem da NACP quando instalado, senao do catalogo.
+// IMPORTANTE: para jogo INSTALADO, owner_id e tamanhos vem da NACP (fonte atual).
+// O catalogo (user.bin) so preenche o que a NACP nao tem: jogos NAO instalados (seed
+// antes da instalacao). Um catalogo nao deve sobrescrever o owner_id da NACP de um
+// jogo ja instalado (poderia ser o save antigo, pre-update).
 static void apply_catalog(Title* t)
 {
     const CatEntry* ca = catalog_find(t->tid, false, NULL);
     const CatEntry* cd = catalog_find(t->tid, true, NULL);
     const CatEntry* c = ca ? ca : cd;
     if (!c) return;
-    if (!t->installed) {
-        if (ca) { t->user_size = ca->data_size; t->user_journal = ca->journal_size; }
-        if (cd) { t->dev_size = cd->data_size; t->dev_journal = cd->journal_size; }
-        t->from_catalog = true;
-    }
-    t->app_id = c->tid;
+    t->app_id = c->tid;   // sempre TitleID
+    if (t->installed) return;   // instalado: manter NACP (owner_id/tamanhos)
+    if (ca) { t->user_size = ca->data_size; t->user_journal = ca->journal_size; }
+    if (cd) { t->dev_size = cd->data_size; t->dev_journal = cd->journal_size; }
     t->owner_id = c->owner_id;
+    t->from_catalog = true;
 }
 
 // ---------------------------------------------------------------- NACP dos jogos instalados
@@ -705,7 +708,7 @@ static Result delete_save(const Title* t, bool device, AccountUid uid)
 // ---------------------------------------------------------------- pendentes
 // Saves criados antes de o jogo estar instalado. Ficam registrados em pending.csv para
 // conferir depois, quando o jogo existir e a NACP puder ser comparada.
-typedef struct { u64 tid; u8 uid[16]; u8 type; u64 save_id, owner_id; s64 size, journal; long long when; } PendRec;
+typedef struct { u64 tid; u8 uid[16]; u8 type; u64 app_id, owner_id; s64 size, journal; long long when; } PendRec;
 
 static Title* title_find(u64 tid)
 {
@@ -747,6 +750,7 @@ static void pending_add(const Title* t, bool device, const AccountUid* uid, u64 
     char u[33];
     const u8* ub = (const u8*)uid;
     for (int k = 0; k < 16; k++) snprintf(u + k * 2, 3, "%02x", device ? 0 : ub[k]);
+    // coluna 4 = application_id (TitleID); coluna 5 = owner usado na criacao.
     fprintf(f, "%016" PRIx64 ",%s,%d,%016" PRIx64 ",%016" PRIx64 ",%" PRId64 ",%" PRId64 ",%lld\n",
             t->tid, u, device ? 3 : 1, t->app_id, owner_used, (int64_t)size, (int64_t)journal, (long long)time(NULL));
     fclose(f);
@@ -761,9 +765,9 @@ static int pending_load(PendRec** out)
     PendRec* a = calloc((size_t)cap, sizeof *a);
     char line[512];
     while (a && fgets(line, sizeof line, f)) {
-        char uid[40]; unsigned type; u64 tid, sid, own; int64_t sz, jn; long long when;
+        char uid[40]; unsigned type; u64 tid, app_id, own; int64_t sz, jn; long long when;
         if (sscanf(line, "%16" SCNx64 ",%32[0-9a-fA-F],%u,%16" SCNx64 ",%16" SCNx64 ",%" SCNd64 ",%" SCNd64 ",%lld",
-                   &tid, uid, &type, &sid, &own, &sz, &jn, &when) != 8 || strlen(uid) != 32) continue;
+                   &tid, uid, &type, &app_id, &own, &sz, &jn, &when) != 8 || strlen(uid) != 32) continue;
         if (n == cap) {
             cap *= 2;
             PendRec* p = realloc(a, (size_t)cap * sizeof *a);
@@ -772,7 +776,7 @@ static int pending_load(PendRec** out)
         }
         PendRec* r = &a[n++];
         memset(r, 0, sizeof *r);
-        r->tid = tid; r->type = (u8)type; r->save_id = sid; r->owner_id = own; r->size = sz; r->journal = jn; r->when = when;
+        r->tid = tid; r->type = (u8)type; r->app_id = app_id; r->owner_id = own; r->size = sz; r->journal = jn; r->when = when;
         for (int k = 0; k < 16; k++) { unsigned x; sscanf(uid + k * 2, "%2x", &x); r->uid[k] = (u8)x; }
     }
     fclose(f);

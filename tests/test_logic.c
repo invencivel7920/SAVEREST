@@ -7,6 +7,8 @@
 
 static u64 last_create_id = 0, last_open_id = 0, last_create_owner = 0, first_create_owner = 0;
 static s64 last_create_size = 0, last_create_journal = 0;
+static u32 last_meta_size = 0;
+static u8 last_meta_type = 0;
 static int create_calls = 0, fail_first_owner = 0, exists = 0, committed = 0;
 
 Result accountInitialize(AccountServiceType t) { (void)t; return 0; }
@@ -38,6 +40,7 @@ Result nsGetApplicationControlData(NsApplicationControlSource s, u64 id, NsAppli
 Result fsCreateSaveDataFileSystem(const FsSaveDataAttribute* a, const FsSaveDataCreationInfo* c, const FsSaveDataMetaInfo* m) {
     (void)m; create_calls++; last_create_id = a->application_id;
     last_create_owner = c->owner_id; last_create_size = c->save_data_size; last_create_journal = c->journal_size;
+    last_meta_size = m->size; last_meta_type = m->type;
     if (create_calls == 1) first_create_owner = c->owner_id;
     if (fail_first_owner && create_calls == 1) return 0x2002;
     assert(c->available_size == 0x4000);
@@ -293,6 +296,30 @@ int main(void) {
     char dn[NAME_LEN];
     title_display_name(&g_titles[2], dn, sizeof dn); assert(strcmp(dn, "The Legend of Zelda: Breath of the Wild") == 0);
     title_display_name(&g_titles[3], dn, sizeof dn); assert(strcmp(dn, "Meteor") == 0);       // "nao achado" expirou: cai na pasta do backup
+
+    // 12) jogo INSTALADO com entrada no catalogo: mantem owner_id/tamanhos da NACP (nao do catalogo)
+    static CatEntry cv_inst[1];
+    memset(cv_inst, 0, sizeof cv_inst);
+    cv_inst[0].tid = 0x0100000000010000ULL; cv_inst[0].type = 1; memcpy(cv_inst[0].uid, prof, 16);
+    cv_inst[0].owner_id = 0x010000000001DEADULL;   // propositalmente diferente da NACP (0x19000)
+    cv_inst[0].data_size = 0x11111111;
+    g_cat = cv_inst; g_ncat = 1;
+    apply_catalog(&g_titles[0]);   // Undertale instalado
+    assert(g_titles[0].installed);
+    assert(g_titles[0].owner_id == 0x0100000000019000ULL);   // NACP preservado, nao sobrescrito
+    assert(g_titles[0].user_size == 0x3E00000);              // NACP
+    assert(g_titles[0].app_id == 0x0100000000010000ULL);     // TitleID
+    g_cat = cv; g_ncat = 5;                                  // restaura estado da secao 11
+
+    // 13) save de DISPOSITIVO: application_id = TitleID e meta 0x40060/Thumbnail
+    exists = 0;
+    Summary s13 = {0};
+    restore_title(&g_titles[1], MODE_REAL, &s13);   // Smash (dispositivo), instalado
+    assert(s13.created == 1 && s13.errors == 0);
+    assert(last_create_id == 0x0100000000020000ULL);        // application_id = TitleID
+    assert(last_create_owner == 0x0100000000020000ULL);      // owner (NACP == tid para Smash no stub)
+    assert(last_meta_size == 0x40060 && last_meta_type == 1); // meta tambem para dispositivo
+    assert(last_create_size == 0x400000 && last_create_journal == 0x80000);
 
     // 3 erros seguidos interrompem; sem suporte a rede so vale o arquivo local
     u64 bad[] = {0x0100000000E00001ULL, 0x0100000000E00002ULL, 0x0100000000E00003ULL, 0x0100000000E00004ULL, 0x0100000000E00005ULL};
